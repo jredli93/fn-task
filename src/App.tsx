@@ -29,24 +29,74 @@ type ShipIndex = {
   cellsByShip: Map<ShipId, Set<Key>>;
 };
 
-function makeIndex(): ShipIndex {
+// 🧭 Generate random valid ship layout
+function generateRandomLayout(): ShipIndex {
   const byCell = new Map<Key, ShipId>();
   const cellsByShip = new Map<ShipId, Set<Key>>();
 
-  for (const row of DATA.layout) {
-    const id = row.ship as ShipId;
-    const set = new Set<Key>();
-    for (const [x, y] of row.positions) {
-      const k = keyOf(x, y);
-      byCell.set(k, id);
-      set.add(k);
+  const shipEntries = Object.entries(DATA.shipTypes) as [
+    ShipId,
+    { size: number; count: number }
+  ][];
+
+  function canPlace(
+    x: number,
+    y: number,
+    size: number,
+    horizontal: boolean
+  ): boolean {
+    for (let i = 0; i < size; i++) {
+      const nx = horizontal ? x + i : x;
+      const ny = horizontal ? y : y + i;
+      if (nx >= BOARD.cols || ny >= BOARD.rows) return false;
+      const k = keyOf(nx, ny);
+      if (byCell.has(k)) return false;
+
+      // 1-cell buffer zone
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const px = nx + dx;
+          const py = ny + dy;
+          if (px < 0 || py < 0 || px >= BOARD.cols || py >= BOARD.rows)
+            continue;
+          if (byCell.has(keyOf(px, py))) return false;
+        }
+      }
     }
-    cellsByShip.set(id, set);
+    return true;
   }
+
+  function placeShip(id: ShipId, size: number) {
+    let placed = false;
+    while (!placed) {
+      const horizontal = Math.random() < 0.5;
+      const x = Math.floor(Math.random() * BOARD.cols);
+      const y = Math.floor(Math.random() * BOARD.rows);
+      if (!canPlace(x, y, size, horizontal)) continue;
+
+      const positions: Key[] = [];
+      for (let i = 0; i < size; i++) {
+        const nx = horizontal ? x + i : x;
+        const ny = horizontal ? y : y + i;
+        const k = keyOf(nx, ny);
+        byCell.set(k, id);
+        positions.push(k);
+      }
+      cellsByShip.set(id, new Set(positions));
+      placed = true;
+    }
+  }
+
+  for (const [id, spec] of shipEntries) {
+    for (let i = 0; i < spec.count; i++) {
+      placeShip(id, spec.size);
+    }
+  }
+
   return { byCell, cellsByShip };
 }
 
-// Get all surrounding cells (including diagonals) around a ship
+// 🔹 Utility: get surrounding cells
 function perimeterAroundShip(shipCells: Set<Key>): Set<Key> {
   const res = new Set<Key>();
   for (const k of shipCells) {
@@ -66,7 +116,7 @@ function perimeterAroundShip(shipCells: Set<Key>): Set<Key> {
 }
 
 export default function App() {
-  const index = useMemo(() => makeIndex(), []);
+  const [index, setIndex] = useState(generateRandomLayout);
   const [shots, setShots] = useState<Set<Key>>(new Set());
   const [sunk, setSunk] = useState<Set<ShipId>>(new Set());
   const [message, setMessage] = useState<string>('Take a shot!');
@@ -97,7 +147,7 @@ export default function App() {
       ns.add(hitShip);
       setSunk(ns);
 
-      // Mark surrounding cells as misses
+      // Mark perimeter as miss
       const ring = perimeterAroundShip(shipCells);
       for (const cell of ring) {
         if (index.byCell.has(cell)) continue;
@@ -116,21 +166,32 @@ export default function App() {
     }
   }
 
-  // return tailwind classes for each cell state
+  function resetGame() {
+    setIndex(generateRandomLayout());
+    setShots(new Set());
+    setSunk(new Set());
+    setMessage('Take a shot!');
+  }
+
   function cellClass(x: number, y: number) {
-    const k = keyOf(x, y);
-    const base =
-      ' aspect-square w-[8vw] sm:w-[6vw] md:w-[64px] border border-slate-600 flex items-center justify-center cursor-pointer select-none bg-slate-800 hover:bg-slate-700 relative';
-    return base;
+    return `
+      aspect-square
+      w-[8vw] sm:w-[6vw] md:w-[64px]
+      border border-slate-600
+      flex items-center justify-center
+      cursor-pointer select-none
+      bg-slate-800 hover:bg-slate-700
+      relative
+    `;
   }
 
   return (
-    <div className="min-h-screen flex flex-col flex-col items-center justify-start gap-6 p-4 text-white md:flex-row-reverse sm:items-start sm:justify-center">
+    <div className="min-h-screen flex flex-col items-center justify-start gap-6 p-4 text-white md:flex-row-reverse sm:items-start sm:justify-center">
       {/* Board */}
       <div
-        className="grid grid-cols-10 grid-rows-10 bg-slate-900/40 p-2 rounded-lg shadow-[0_0_20px_rgba(0,0,0,0.6)]"
+        className="grid grid-cols-10 grid-rows-10 bg-slate-900/40 p-2 rounded-lg shadow-[0_0_20px_rgba(0,0,0,0.6)] overflow-x-auto"
         role="grid"
-        aria-label="Battleship boakerd"
+        aria-label="Battleship board"
       >
         {Array.from({ length: BOARD.rows }).map((_, y) =>
           Array.from({ length: BOARD.cols }).map((_, x) => (
@@ -147,7 +208,7 @@ export default function App() {
                     <img
                       src={HitImg}
                       alt="Hit"
-                      className={`w-full h-full object-cover ${
+                      className={`absolute inset-0 w-full h-full object-contain transition-opacity ${
                         sunk.has(index.byCell.get(keyOf(x, y))!)
                           ? 'opacity-100'
                           : 'opacity-90'
@@ -157,7 +218,7 @@ export default function App() {
                     <img
                       src={MissImg}
                       alt="Miss"
-                      className="w-full h-full object-cover opacity-80"
+                      className="absolute inset-0 w-full h-full object-contain opacity-80 transition-opacity"
                     />
                   )}
                 </>
@@ -167,6 +228,7 @@ export default function App() {
         )}
       </div>
 
+      {/* Sidebar / Status */}
       <aside className="w-full max-w-xs bg-slate-800/60 text-slate-100 rounded-lg p-4 shadow-[0_0_20px_rgba(0,0,0,0.6)] flex flex-col gap-4">
         <div className="text-base font-medium bg-slate-700/50 rounded px-3 py-2">
           {message}
@@ -182,7 +244,6 @@ export default function App() {
                 key={id}
                 className="flex items-center justify-between bg-slate-700/30 rounded px-3 py-2"
               >
-                {/* Replace ship name with image */}
                 <img
                   src={SHIP_IMAGES[shipId]}
                   alt={shipId}
@@ -215,6 +276,15 @@ export default function App() {
             ? 'All ships sunk — Game over!'
             : `${remaining} ship(s) remaining.`}
         </div>
+
+        {gameOver && (
+          <button
+            onClick={resetGame}
+            className="mt-2 w-full bg-slate-100 text-slate-900 text-sm font-semibold rounded px-3 py-2 hover:bg-white hover:shadow-lg active:scale-[0.98] transition-all"
+          >
+            Play Again
+          </button>
+        )}
       </aside>
     </div>
   );
